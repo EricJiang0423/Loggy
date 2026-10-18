@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Remote logs no longer pile up on disk.** Once a pulled log is indexed and hasn't changed for 6 hours, its text is dropped: it stays as an empty sparse file of the same size and mtime, so rsync and the index both see it as unchanged and the list, search and stats keep working. Opening the session pulls the text back over SSH (kept for 30 minutes after that). Pulls are compressed (`rsync -z`).
+
+### Fixed
+
+- Sessions archived or deleted on an SSH host are removed from `~/.loggy/remote` too (rsync `--delete`); before, every archived Codex thread was kept twice.
+- `--kimi-dir` no longer swallows the option after it.
+
 ## 0.9.0 - 2026-10-08
 
 ### Added

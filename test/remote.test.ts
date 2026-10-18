@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 import { summarizeFile } from '../src/core/parse';
-import { allHosts, hostKey, writeCloudRollout } from '../src/server/remote';
+import { allHosts, hostKey, isTrimmed, trimFile, writeCloudRollout } from '../src/server/remote';
 
 test('finds SSH hosts in the Claude and Codex apps, one per destination', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loggy-remote-'));
@@ -42,4 +42,16 @@ test('a Codex Cloud task reads as a finished one-turn session in its repo', () =
   const s = r.summary ?? r;
   expect(s).toMatchObject({ sessionId: 'task_e_abc', firstPrompt: 'Fix login', turns: 1, repo: 'https://github.com/acme/web', entrypoint: 'Codex Cloud' });
   expect(s.lastTurn.ended).toBe(true);
+});
+
+test('a trimmed log keeps its size and mtime, so rsync and the index see it unchanged', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'loggy-trim-')), 'rollout-x.jsonl');
+  fs.writeFileSync(file, '{"type":"session_meta"}\n'.repeat(1000));
+  fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
+  const st = fs.statSync(file);
+  expect(isTrimmed(file)).toBe(false);
+  trimFile(file, st);
+  const after = fs.statSync(file);
+  expect([after.size, after.mtimeMs]).toEqual([st.size, st.mtimeMs]);
+  expect(isTrimmed(file)).toBe(true);
 });

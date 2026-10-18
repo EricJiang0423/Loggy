@@ -83,6 +83,7 @@ function parseArgs(argv: string[]): Config & { help: boolean; showVersion: boole
         break;
       case '--kimi-dir':
         cfg.kimiDirs!.push(next());
+        break;
       case '--pi-dir':
         cfg.piDirs.push(next());
         break;

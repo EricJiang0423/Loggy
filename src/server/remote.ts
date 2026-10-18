@@ -1,6 +1,8 @@
 // Sessions that ran somewhere else: SSH hosts (logs pulled with rsync into the data dir) and
 // Codex Cloud tasks (written as small rollout files). Both end up as extra log folders that the
-// indexer reads like the local ones.
+// indexer reads like the local ones. Once indexed and quiet, a pulled log is trimmed to zeros of
+// the same size and mtime (a sparse file, no disk used), so rsync and the index both see it as
+// unchanged; opening the session pulls the text again.
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -62,23 +64,59 @@ const PULL: [string, string][] = [
   ['.codex/session_index.jsonl', 'codex/session_index.jsonl'],
 ];
 
-/** Pulls the host's Claude and Codex logs into `dir`. Rejects with the first real error. */
-export async function syncHost(h: RemoteHost, dir: string): Promise<void> {
+/** rsync's -e: ssh to the host, never prompting. */
+function sshCmd(h: RemoteHost): string {
   const ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
   if (h.port) ssh.push('-p', String(h.port));
   if (h.identity) ssh.push('-i', h.identity.replace(/^~(?=\/)/, os.homedir()));
-  const e = ssh.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+  return ssh.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+}
+
+/** Pulls the host's Claude and Codex logs into `dir`. Rejects with the first real error. */
+export async function syncHost(h: RemoteHost, dir: string): Promise<void> {
+  const e = sshCmd(h);
   for (const [from, to] of PULL) {
     const dest = path.join(dir, to);
     fs.mkdirSync(to.endsWith('/') ? dest : path.dirname(dest), { recursive: true });
-    const filters = from.endsWith('/') ? ['--include=*/', '--include=*.jsonl', '--include=*.jsonl.zst', '--exclude=*', '--prune-empty-dirs'] : [];
+    // --delete: a mirror, so sessions archived (moved) or deleted on the host don't pile up here.
+    const filters = from.endsWith('/') ? ['--include=*/', '--include=*.jsonl', '--include=*.jsonl.zst', '--exclude=*', '--prune-empty-dirs', '--delete'] : [];
     try {
-      await run('rsync', ['-a', '--timeout=60', '-e', e, ...filters, `${h.target}:${from}`, dest], 30 * 60_000);
+      await run('rsync', ['-a', '-z', '--timeout=60', '-e', e, ...filters, `${h.target}:${from}`, dest], 30 * 60_000);
     } catch (err) {
       // 23: the path does not exist there (that harness isn't used on the host).
       if ((err as { code?: number }).code !== 23) throw err;
     }
   }
+}
+
+/** Pulls one log again, e.g. after it was trimmed. `rel` is its path under the host folder. */
+export async function fetchFile(h: RemoteHost, dir: string, rel: string): Promise<void> {
+  const pull = PULL.find(([, to]) => to.endsWith('/') && rel.startsWith(to));
+  if (!pull) throw new Error(`not a pulled log: ${rel}`);
+  // -I: a trimmed file has the same size and mtime, which rsync would otherwise skip. -W: its
+  // zeros are no base for a delta. -z: logs shrink several times over slow links.
+  await run('rsync', ['-a', '-I', '-W', '-z', '--timeout=60', '-e', sshCmd(h), `${h.target}:${pull[0]}${rel.slice(pull[1].length)}`, path.join(dir, rel)], 30 * 60_000);
+}
+
+/** A trimmed log: JSONL never starts with a NUL byte. */
+export function isTrimmed(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const b = Buffer.alloc(1);
+    return fs.readSync(fd, b, 0, 1, 0) === 1 && b[0] === 0;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Zeros of the same size and mtime in place of the text. */
+export function trimFile(file: string, st: fs.Stats): void {
+  fs.truncateSync(file, 0);
+  fs.truncateSync(file, st.size);
+  fs.utimesSync(file, st.atimeMs / 1000, st.mtimeMs / 1000);
 }
 
 interface CloudTask {
@@ -157,20 +195,74 @@ export interface ExtraDir {
 
 const HOST_EVERY = 2 * 60_000;
 const CLOUD_EVERY = 10 * 60_000;
+// ponytail: fixed; a trimmed log that grows again is pulled whole, so keep busy ones local.
+const TRIM_AFTER = 6 * 3600_000;
+/** An opened session keeps its text this long (it is read again for the next page view). */
+const OPENED_KEEP = 30 * 60_000;
 
 /** Keeps the enabled hosts and Codex Cloud synced and tells the indexer where their logs are. */
 export class RemoteSync {
   private hosts = new Map<string, SyncState>();
   private cloud: SyncState & { tasks?: number } = {};
   private timer?: NodeJS.Timeout;
+  /** File -> when it was pulled again for opening. */
+  private opened = new Map<string, number>();
 
   constructor(
     private readonly dataDir: string,
     private readonly settings: () => RemoteSettings,
     private readonly setExtra: (dirs: ExtraDir[]) => void,
     private readonly onSynced: () => void,
+    /** Whether the index holds this version of the file. */
+    private readonly indexed: (file: string, size: number, mtime: number) => boolean = () => false,
     private readonly home?: string,
   ) {}
+
+  /** Pulls back the text of the trimmed ones among `files` (before a session is read). */
+  async fetch(files: string[]): Promise<void> {
+    const root = path.join(this.dataDir, 'remote') + path.sep;
+    await Promise.all(
+      files
+        .filter((f) => f.startsWith(root) && isTrimmed(f))
+        .map(async (f) => {
+          const [key, ...rest] = f.slice(root.length).split(path.sep);
+          const host = this.enabled().find((e) => e.key === key)?.host;
+          if (!host) throw new Error(`${key} is turned off: turn it on in Settings to open its sessions`);
+          await fetchFile(host, root + key, rest.join('/'));
+          this.opened.set(f, Date.now());
+        }),
+    );
+  }
+
+  /** Trims the host's indexed, quiet logs, and pulls back trimmed ones the index lost (e.g. a new parser). */
+  private async tidy(key: string): Promise<void> {
+    const dir = path.join(this.dataDir, 'remote', key);
+    const now = Date.now();
+    const lost: string[] = [];
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir, { recursive: true, encoding: 'utf8' });
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!/\.jsonl(\.zst)?$/.test(name)) continue;
+      const f = path.join(dir, name);
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(f);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() || !st.size) continue;
+      const indexed = this.indexed(f, st.size, st.mtimeMs);
+      // blocks: a cheap look first, so only full-looking files are read
+      const trimmed = st.blocks * 512 < st.size / 2 || isTrimmed(f);
+      if (trimmed && !indexed) lost.push(f);
+      else if (!trimmed && indexed && now - st.mtimeMs > TRIM_AFTER && now - (this.opened.get(f) ?? 0) > OPENED_KEEP) trimFile(f, st);
+    }
+    for (const f of lost) await this.fetch([f]); // one at a time: these can be large
+  }
 
   private enabled(): { key: string; host: RemoteHost }[] {
     const s = this.settings();
@@ -214,6 +306,7 @@ export class RemoteSync {
       st.running = true;
       jobs.push(
         syncHost(host, path.join(this.dataDir, 'remote', key))
+          .then(() => this.tidy(key))
           .then(
             () => void (st.error = undefined),
             (err: Error) => void (st.error = err.message),

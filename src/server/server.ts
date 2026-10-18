@@ -54,7 +54,16 @@ export function createServer(cfg: Config, indexer: Indexer, pool: Pool, webDir: 
   // Off in the demo: it would pull real hosts into made-up data.
   const remote = cfg.demo
     ? undefined
-    : new RemoteSync(cfg.dataDir, () => readSettings(cfg.dataDir).remote ?? {}, (d) => indexer.setExtra(d), () => broadcast('remote', {}));
+    : new RemoteSync(
+        cfg.dataDir,
+        () => readSettings(cfg.dataDir).remote ?? {},
+        (d) => indexer.setExtra(d),
+        () => broadcast('remote', {}),
+        (file, size, mtime) => {
+          const e = indexer.entries.get(file);
+          return !!e && e.size === size && e.mtime === mtime;
+        },
+      );
   remote?.start();
 
   const state = (): ServerState => ({
@@ -140,6 +149,7 @@ export function createServer(cfg: Config, indexer: Indexer, pool: Pool, webDir: 
     if (!e) return undefined;
     const key = pages.map((p) => `${p.file}:${p.size}:${p.mtime}`).join('|');
     const hit = detailCache.get(id);
+    if (!hit || hit.key !== key) await remote?.fetch(pages.map((p) => p.file));
     const detail = hit && hit.key === key ? hit.detail : await pool.run<Omit<SessionDetail, 'ai'>>({ kind: 'detail', files: pages.map((p) => p.file), agent: e.agent }, true);
     if (detail !== hit?.detail) {
       detailCache.set(id, { key, detail });

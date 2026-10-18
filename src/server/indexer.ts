@@ -11,7 +11,7 @@ import { AGENTS, type Agent, type IndexProgress, type SessionMark, type SessionS
 import { ensureDir } from './config.js';
 import type { Pool } from './pool.js';
 import { readCodexThreads } from './codexstate.js';
-import type { ExtraDir } from './remote.js';
+import { isTrimmed, type ExtraDir } from './remote.js';
 import { groupProjects, isUnder, readBranch, readRemote, type GroupBy, type Place } from './projects.js';
 
 const CACHE_VERSION = 2;
@@ -300,6 +300,8 @@ export class Indexer extends EventEmitter {
     }
     const prev = this.entries.get(file);
     if (prev && prev.size === st.size && prev.mtime === st.mtimeMs) return;
+    // Text dropped before this index had it (e.g. a new parser): the remote sync pulls it back.
+    if (isTrimmed(file)) return;
     const resume = prev?.state && st.size >= prev.size && prev.offset <= st.size ? { state: prev.state, offset: prev.offset } : undefined;
     const skipFrom = agent === 'claude' && !resume ? this.forkSources(file) : undefined;
     const r = await this.pool.run<SummaryResult>({ kind: 'summary', file, agent, resume, skipFrom });
