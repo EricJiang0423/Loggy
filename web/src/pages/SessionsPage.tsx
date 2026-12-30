@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AGENTS, type SessionSummary } from '../../../src/shared/types';
+import { AGENTS, type ListSummary } from '../../../src/shared/types';
 import { api } from '../api';
 import { Calendar } from '../components/Calendar';
 import { HarnessFilter, knobKey, LABELS, Seg, useDebounced, usePersisted } from '../components/common';
@@ -13,7 +13,7 @@ export type OutcomeFilter = 'all' | 'live' | 'done' | 'leftover' | 'abandoned';
 type Sort = 'recent' | 'start' | 'cost' | 'duration' | 'changes';
 
 
-const isLive = (s: SessionSummary) => s.status === 'running' || s.status === 'stalled' || s.status === 'needs_input';
+const isLive = (s: ListSummary) => s.status === 'running' || s.status === 'stalled' || s.status === 'needs_input';
 
 export function SessionsPage({ selectedId, onSelect, query }: { selectedId?: string; onSelect: (id: string) => void; query: string }) {
   const { t } = useI18n();
@@ -99,7 +99,7 @@ export function SessionsPage({ selectedId, onSelect, query }: { selectedId?: str
 
   const filtered = useMemo(() => {
     const f = base.filter((s) => outcome === 'all' || (outcome === 'live' ? isLive(s) : !isLive(s) && s.outcome === outcome));
-    const by: Record<Sort, (a: SessionSummary, b: SessionSummary) => number> = {
+    const by: Record<Sort, (a: ListSummary, b: ListSummary) => number> = {
       recent: (a, b) => b.end - a.end,
       start: (a, b) => b.start - a.start,
       cost: (a, b) => (b.totalCostUSD ?? b.costUSD) - (a.totalCostUSD ?? a.costUSD),

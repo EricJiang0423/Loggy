@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CompletionCheck, SessionDetail, SessionSummary } from '../../../src/shared/types';
+import { DETAIL_ONLY, type CompletionCheck, type ListSummary, type SessionDetail, type SessionSummary } from '../../../src/shared/types';
 import { api } from '../api';
 import { compact, dateTime, duration, money, pct, relative, shortPath, time } from '../format';
 import { useI18n, type Key } from '../i18n';
@@ -10,7 +10,7 @@ import { Timeline } from './Timeline';
 
 const cache = new Map<string, SessionDetail>();
 
-function useDetail(id: string | undefined, summary: SessionSummary | undefined) {
+function useDetail(id: string | undefined, summary: ListSummary | undefined) {
   const [detail, setDetail] = useState<SessionDetail | undefined>(id ? cache.get(id) : undefined);
   const [error, setError] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
@@ -56,6 +56,9 @@ function useDetail(id: string | undefined, summary: SessionSummary | undefined) 
   return { detail: detail && detail.summary.id === id ? detail : undefined, error, loading, setDetail };
 }
 
+/** The live list entry plus the fields only the detail carries. */
+const full = (s: ListSummary, d: SessionDetail) => ({ ...s, ...Object.fromEntries(DETAIL_ONLY.map((k) => [k, d.summary[k]])) }) as SessionSummary;
+
 export function DetailPanel({
   id,
   showTimeline,
@@ -95,7 +98,7 @@ export function DetailPanel({
           {!detail && !error && <div className="empty-state">{t('detail.loading')}</div>}
           {detail && s && (
             <Body
-              s={s}
+              s={full(s, detail)}
               d={detail}
               onSelect={onSelect}
               onAi={(ai) => {
@@ -124,7 +127,7 @@ function Header({
   showTimeline,
   setShowTimeline,
 }: {
-  s: SessionSummary;
+  s: ListSummary;
   detail?: SessionDetail;
   onSelect: (id: string) => void;
   showTimeline: boolean;
@@ -225,7 +228,7 @@ function Header({
           {t('split.hint', { why: split })}
         </div>
       )}
-      {!s.isSubagent && detail && <HandoffBar s={s} detail={detail} />}
+      {!s.isSubagent && detail && <HandoffBar s={full(s, detail)} detail={detail} />}
     </div>
   );
 }

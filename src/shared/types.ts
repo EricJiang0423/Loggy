@@ -30,6 +30,10 @@ export interface LastTurnState {
   pendingTool: boolean;
 }
 
+/** Summary fields the web list never reads; the page takes them from the session's detail. */
+export const DETAIL_ONLY = ['file', 'firstPrompt', 'ctxParts', 'component', 'hasPlan', 'commitRuns', 'commitShas', 'lineage', 'forkTs', 'lastEditTs', 'lastCommitTs', 'entrypoint', 'apiErrors', 'badLines'] as const;
+export type ListSummary = Omit<SessionSummary, (typeof DETAIL_ONLY)[number]>;
+
 export interface SessionSummary {
   /** Unique key: `${agent}:${sessionId}` (subagent files get their own id). */
   id: string;

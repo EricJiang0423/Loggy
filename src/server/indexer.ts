@@ -1,4 +1,4 @@
-// Keeps an in-memory index of every session, backed by an on-disk cache. Only files whose
+// Keeps an in-memory index of every session, backed by an on-disk store. Only files whose
 // size or mtime changed are parsed again, and growing files are resumed from the last offset.
 
 import { EventEmitter } from 'node:events';
@@ -10,29 +10,24 @@ import { liveStatus } from '../shared/status.js';
 import { AGENTS, type Agent, type IndexProgress, type SessionMark, type SessionSummary, type SourceInfo } from '../shared/types.js';
 import { ensureDir } from './config.js';
 import type { Pool } from './pool.js';
-import { readCodexThreads } from './codexstate.js';
+import { readCodexThreads, type CodexThreads } from './codexstate.js';
 import { isTrimmed, type ExtraDir } from './remote.js';
 import { groupProjects, isUnder, readBranch, readRemote, type GroupBy, type Place } from './projects.js';
+import { Store, type Row, type Saved } from './store.js';
 
-const CACHE_VERSION = 2;
+/** Changed sessions are written together, this long after the first change. */
+const SAVE_MS = 10_000;
+/** How long a computed list is reused while no log changes (folders and Kimi titles can). */
+const VIEW_MS = 10_000;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 // ponytail: matches the Codex app's default <…>/Codex/YYYY-MM-DD/<slug>; read its state if that moves.
 const CODEX_SCRATCH = /^(.*\/Codex)\/\d{4}-\d{2}-\d{2}\//;
 const KEEP_STATE_MS = 3 * 86400_000;
 const HOT_MS = 20 * 60_000;
 const HEAD_BYTES = 256 * 1024;
+const SEARCH_CHARS = 30_000;
 
-export interface Entry {
-  file: string;
-  agent: Agent;
-  size: number;
-  mtime: number;
-  offset: number;
-  state?: AccState;
-  summary: SessionSummary;
-  search: string;
-  /** Paths edited in the session (for related sessions). */
-  files?: string[];
+export interface Entry extends Row {
   gen: number;
 }
 
@@ -51,8 +46,9 @@ interface Discovered {
 export class Indexer extends EventEmitter {
   readonly entries = new Map<string, Entry>();
   private removed = new Map<string, number>();
-  private removedFloor = 0;
-  gen = 1;
+  /** Starts at the clock, so a page left open across a restart is behind and gets a full list. */
+  gen = Date.now();
+  private removedFloor = this.gen;
   progress: IndexProgress = { phase: 'idle', filesTotal: 0, filesDone: 0, bytesTotal: 0, bytesDone: 0, startedAt: 0 };
   sourceInfo: SourceInfo[] = [];
   private inflight = new Map<string, Promise<void>>();
@@ -79,6 +75,9 @@ export class Indexer extends EventEmitter {
   /** Harnesses turned on in Settings; files of the others are not indexed. */
   enabled = Object.fromEntries(AGENTS.map((a) => [a, true])) as Record<Agent, boolean>;
   readonly cacheFile: string;
+  private store: Store;
+  /** Changes not written yet; undefined: the file is gone. */
+  private unsaved = new Map<string, Saved | undefined>();
 
   constructor(
     private readonly sources: Sources,
@@ -87,22 +86,34 @@ export class Indexer extends EventEmitter {
   ) {
     super();
     this.base = { claude: [...sources.claudeDirs], codex: [...sources.codexDirs] };
-    this.cacheFile = path.join(ensureDir(path.join(dataDir, 'cache')), `index-v${CACHE_VERSION}.json`);
+    this.cacheFile = path.join(ensureDir(path.join(dataDir, 'cache')), 'index-v3.sqlite');
+    this.store = new Store(this.cacheFile);
   }
 
   // ---------- cache ----------
 
   loadCache(): void {
+    this.importV2();
+    for (const e of this.store.load()) this.entries.set(e.file, { ...e, gen: this.gen });
+    this.grouped = this.view = undefined;
+  }
+
+  /** The single-file JSON index of Loggy 0.9 and older. */
+  private oldIndex(): string {
+    return path.join(path.dirname(this.cacheFile), 'index-v2.json');
+  }
+
+  /** Moves the old index into the store. */
+  private importV2(): void {
+    const old = this.oldIndex();
+    if (!fs.existsSync(old)) return;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8'));
-      if (raw.v !== CACHE_VERSION || raw.parser !== PARSER_VERSION || !Array.isArray(raw.entries)) return;
-      for (const e of raw.entries as Entry[]) {
-        e.gen = this.gen;
-        this.entries.set(e.file, e);
-      }
-    } catch {
-      // No cache yet, or unreadable: start from scratch.
+      const raw = JSON.parse(fs.readFileSync(old, 'utf8'));
+      if (raw.v === 2 && raw.parser === PARSER_VERSION && Array.isArray(raw.entries)) this.store.save((raw.entries as Saved[]).map((e) => [e.file, e]));
+    } catch (err) {
+      console.error('[loggy] could not import the old index, parsing the logs again:', (err as Error).message);
     }
+    fs.rmSync(old, { force: true });
   }
 
   private scheduleSave(): void {
@@ -110,28 +121,26 @@ export class Indexer extends EventEmitter {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveNow();
-    }, 3000);
+    }, SAVE_MS);
     this.saveTimer.unref();
   }
 
   saveNow(): void {
+    if (!this.unsaved.size) return;
     try {
-      const tmp = `${this.cacheFile}.${process.pid}.tmp`;
-      const entries = [...this.entries.values()].map(({ gen: _gen, ...rest }) => rest);
-      fs.writeFileSync(tmp, JSON.stringify({ v: CACHE_VERSION, parser: PARSER_VERSION, savedAt: Date.now(), entries }));
-      fs.renameSync(tmp, this.cacheFile);
+      this.store.save(this.unsaved);
+      this.unsaved.clear();
     } catch (err) {
+      // Kept in memory and tried again with the next change.
       console.error('[loggy] could not write cache:', (err as Error).message);
     }
   }
 
   clearCache(): void {
     this.entries.clear();
-    try {
-      fs.rmSync(this.cacheFile, { force: true });
-    } catch {
-      // ignore
-    }
+    this.unsaved.clear();
+    this.store.clear();
+    fs.rmSync(this.oldIndex(), { force: true });
     this.gen++;
     this.removedFloor = this.gen;
   }
@@ -302,7 +311,8 @@ export class Indexer extends EventEmitter {
     if (prev && prev.size === st.size && prev.mtime === st.mtimeMs) return;
     // Text dropped before this index had it (e.g. a new parser): the remote sync pulls it back.
     if (isTrimmed(file)) return;
-    const resume = prev?.state && st.size >= prev.size && prev.offset <= st.size ? { state: prev.state, offset: prev.offset } : undefined;
+    const saved = prev && st.size >= prev.size ? this.resumeFrom(file) : undefined;
+    const resume = saved && saved.offset <= st.size ? saved : undefined;
     const skipFrom = agent === 'claude' && !resume ? this.forkSources(file) : undefined;
     const r = await this.pool.run<SummaryResult>({ kind: 'summary', file, agent, resume, skipFrom });
     const summary = r.summary;
@@ -310,21 +320,17 @@ export class Indexer extends EventEmitter {
     // Pi logs carry no branch, so it is read from the repository the session ran in.
     if (agent === 'pi' && !summary.branch && summary.cwd) summary.branch = this.branchOf(summary.cwd);
     const keepState = Date.now() - st.mtimeMs < KEEP_STATE_MS && !file.endsWith('.zst');
-    const entry: Entry = {
-      file,
-      agent,
-      size: st.size,
-      mtime: st.mtimeMs,
-      offset: r.offset,
-      state: keepState ? r.state : undefined,
-      summary,
-      search: searchText(summary, r.state),
-      files: r.files,
-      gen: ++this.gen,
-    };
-    this.entries.set(file, entry);
+    const row: Row = { file, agent, size: st.size, mtime: st.mtimeMs, offset: r.offset, summary, files: r.files };
+    this.entries.set(file, { ...row, gen: ++this.gen });
+    this.unsaved.set(file, { ...row, state: keepState ? r.state : undefined, search: searchText(summary, r.state) });
     if (summary.parentId) this.bumpParent(summary.parentId);
     this.scheduleSave();
+  }
+
+  private resumeFrom(file: string): { state: AccState; offset: number } | undefined {
+    const u = this.unsaved.get(file);
+    if (!u) return this.store.resume(file);
+    return u.state ? { state: u.state, offset: u.offset } : undefined;
   }
 
   private bumpParent(parentId: string): void {
@@ -340,6 +346,7 @@ export class Indexer extends EventEmitter {
     const e = this.entries.get(file);
     if (!e) return;
     this.entries.delete(file);
+    this.unsaved.set(file, undefined);
     this.removed.set(e.summary.id, ++this.gen);
     this.scheduleSave();
   }
@@ -487,19 +494,49 @@ export class Indexer extends EventEmitter {
   close(): void {
     for (const t of this.timers) clearInterval(t);
     for (const w of this.watchers) w.close();
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-      this.saveNow();
-    }
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveNow();
+    this.store.close();
   }
 
   // ---------- queries ----------
 
-  /** Summaries with live status and subagent roll-ups. */
+  private view?: { gen: number; at: number; app: CodexThreads; list: SessionSummary[]; byId: Map<string, SessionSummary> };
+
+  /**
+   * Summaries with live status and subagent roll-ups. The list is computed once per change;
+   * what depends on the clock or on running processes is filled in on every call.
+   */
   summaries(): SessionSummary[] {
+    return this.current().list;
+  }
+
+  summary(id: string): SessionSummary | undefined {
+    return this.current().byId.get(id);
+  }
+
+  private current(): NonNullable<Indexer['view']> {
     const now = Date.now();
-    const groups = this.groups();
+    const app = this.codexThreads();
+    let v = this.view;
+    if (!v || v.gen !== this.gen || v.app !== app || now - v.at > VIEW_MS) {
+      const list = this.compute(app);
+      v = this.view = { gen: this.gen, at: now, app, list, byId: new Map(list.map((s) => [s.id, s])) };
+    }
+    const live = this.liveClaude();
+    for (const s of v.list) {
+      s.status = liveStatus(s, now);
+      const proc = s.agent === 'claude' && !s.isSubagent ? live.get(s.sessionId) : undefined;
+      if (proc === 'busy') s.status = 'running';
+      else if (proc === 'waiting') s.status = 'needs_input';
+      else if (proc === 'idle' && (s.status === 'running' || s.status === 'stalled')) s.status = 'idle';
+      s.ai = this.aiLite.get(s.id);
+    }
+    return v;
+  }
+
+  private compute(app: CodexThreads): SessionSummary[] {
+    const { groups, mergedId } = this.groups();
     const merged = [...groups.entries()].map(([key, pages]) => {
       const s = pages.length === 1 ? { ...pages[0].summary } : mergePages(pages.map((e) => e.summary), key.startsWith('lineage:'));
       // A mark made before a rewind is kept under the earlier id.
@@ -507,7 +544,6 @@ export class Indexer extends EventEmitter {
       return s;
     });
     // Subagents of an earlier file of a forked conversation belong to the merged session.
-    const mergedId = this.mergedIds(groups);
     for (const s of merged) if (s.parentId && mergedId.has(s.parentId)) s.parentId = mergedId.get(s.parentId);
     // By session id: the Claude app also keeps a local copy of SSH sessions (projects/ssh-<id>),
     // which wins over the pulled one.
@@ -515,7 +551,6 @@ export class Indexer extends EventEmitter {
     for (const e of this.entries.values()) for (const [dir, host] of this.hostOf) if (e.file.startsWith(dir)) hostBySid.set(e.summary.id, host);
     for (const s of merged) s.host = hostBySid.get(s.id) ?? (s.agent === 'claude' && s.file.includes(`${path.sep}projects${path.sep}ssh-`) ? 'SSH' : undefined);
     // The Codex app's own thread names (latest rename) and the projects the user put threads in.
-    const app = this.codexThreads();
     for (const s of merged) {
       const name = s.agent === 'codex' ? app.names.get(s.sessionId) : undefined;
       if (name) {
@@ -576,37 +611,34 @@ export class Indexer extends EventEmitter {
       k.cost += s.costUSD;
       kids.set(p, k);
     }
-    const live = this.liveClaude();
-    const out: SessionSummary[] = [];
     for (const s of merged) {
       const k = kids.get(s.id);
-      let status = liveStatus(s, now);
-      const proc = s.agent === 'claude' && !s.isSubagent ? live.get(s.sessionId) : undefined;
-      if (proc === 'busy') status = 'running';
-      else if (proc === 'waiting') status = 'needs_input';
-      else if (proc === 'idle' && (status === 'running' || status === 'stalled')) status = 'idle';
-      out.push({ ...s, status, children: k?.n ?? 0, totalCostUSD: s.costUSD + (k?.cost ?? 0), ai: this.aiLite.get(s.id) });
+      s.children = k?.n ?? 0;
+      s.totalCostUSD = s.costUSD + (k?.cost ?? 0);
     }
-    return out;
+    return merged;
   }
 
   /** Changes since a generation: full list when the client is too far behind. */
   delta(since: number): { gen: number; full: boolean; sessions: SessionSummary[]; removed: string[] } {
     const all = this.summaries();
-    if (!since || since < this.removedFloor) return { gen: this.gen, full: true, sessions: all, removed: [] };
+    if (!(since >= this.removedFloor && since <= this.gen)) return { gen: this.gen, full: true, sessions: all, removed: [] };
     const changedFiles = new Set<string>();
-    const mergedId = this.mergedIds(this.groups());
+    const { mergedId } = this.groups();
     for (const e of this.entries.values()) if (e.gen > since) changedFiles.add(mergedId.get(e.summary.id) ?? e.summary.id);
     const removed = [...this.removed.entries()].filter(([, g]) => g > since).map(([id]) => id);
     return { gen: this.gen, full: false, sessions: all.filter((s) => changedFiles.has(s.id)), removed };
   }
+
+  private grouped?: { gen: number; groups: Map<string, Entry[]>; mergedId: Map<string, string>; pages: Map<string, Entry[]> };
 
   /**
    * Entries grouped into sessions, oldest page first. One session can span files: newer Codex
    * versions continue a thread in a new rollout file with the same thread id, and a Claude
    * rewind forks the conversation into a new file that starts with a copy of the old one.
    */
-  private groups(): Map<string, Entry[]> {
+  private groups(): NonNullable<Indexer['grouped']> {
+    if (this.grouped?.gen === this.gen) return this.grouped;
     const byId = new Map<string, Entry[]>();
     for (const e of this.entries.values()) {
       const s = e.summary;
@@ -622,30 +654,27 @@ export class Indexer extends EventEmitter {
       else if (e.summary.end > pages[dup].summary.end) pages[dup] = e;
     }
     for (const pages of byId.values()) if (pages.length > 1) pages.sort((a, b) => a.summary.start - b.summary.start);
-    return byId;
-  }
-
-  /** Id of every page -> id of the session it belongs to (the newest page's). */
-  private mergedIds(groups: Map<string, Entry[]>): Map<string, string> {
-    const out = new Map<string, string>();
-    for (const pages of groups.values()) {
-      if (pages.length < 2) continue;
+    // Id of every page -> its session's pages, and the id of that session (the newest page's).
+    const pagesOf = new Map<string, Entry[]>();
+    const mergedId = new Map<string, string>();
+    for (const pages of byId.values()) {
       const id = pages[pages.length - 1].summary.id;
-      for (const p of pages) out.set(p.summary.id, id);
+      for (const p of pages) {
+        if (!pagesOf.has(p.summary.id)) pagesOf.set(p.summary.id, pages);
+        if (pages.length > 1) mergedId.set(p.summary.id, id);
+      }
     }
-    return out;
+    return (this.grouped = { gen: this.gen, groups: byId, mergedId, pages: pagesOf });
   }
 
   /** Every page of a session, oldest first; any page's id finds the session. */
   pagesOf(id: string): Entry[] {
-    for (const pages of this.groups().values()) if (pages.some((p) => p.summary.id === id)) return pages;
-    return [];
+    return this.groups().pages.get(id) ?? [];
   }
 
   /** Sessions that edited the same files, most shared first. */
   related(id: string, limit = 8): { id: string; shared: number }[] {
-    const groups = this.groups();
-    const mergedId = this.mergedIds(groups);
+    const { groups, mergedId } = this.groups();
     const filesOf = (pages: Entry[]) => new Set(pages.flatMap((p) => p.files ?? []));
     const mine = filesOf(this.pagesOf(id));
     if (!mine.size) return [];
@@ -665,25 +694,28 @@ export class Indexer extends EventEmitter {
     // A pasted codex://threads/<id> link or log path searches by the session id inside it.
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean).map((t) => t.match(UUID)?.[0] ?? t);
     if (!terms.length) return [];
-    const mergedId = this.mergedIds(this.groups());
+    const { mergedId } = this.groups();
+    this.saveNow();
+    const hits = terms.map((t) => this.store.matching(t));
     const out = new Set<string>();
     const names = this.codexThreads().names;
     for (const e of this.entries.values()) {
-      const text = e.agent === 'codex' && names.has(e.summary.sessionId) ? `${e.search}\n${names.get(e.summary.sessionId)!.toLowerCase()}` : e.search;
-      if (terms.every((t) => text.includes(t))) out.add(mergedId.get(e.summary.id) ?? e.summary.id);
+      const name = e.agent === 'codex' ? names.get(e.summary.sessionId)?.toLowerCase() : undefined;
+      if (terms.every((t, i) => hits[i].has(e.file) || name?.includes(t))) out.add(mergedId.get(e.summary.id) ?? e.summary.id);
     }
     return [...out];
   }
 
-  private codexThreads(): { names: Map<string, string>; projects: Map<string, string[]> } {
-    const names = new Map<string, string>();
-    const projects = new Map<string, string[]>();
-    for (const dir of this.sources.codexDirs) {
-      const r = readCodexThreads(dir);
-      for (const [k, v] of r.names) names.set(k, v);
-      for (const [k, v] of r.projects) projects.set(k, v);
-    }
-    return { names, projects };
+  private threads?: { parts: CodexThreads[]; value: CodexThreads };
+
+  /** Thread names and projects of every Codex home; the same object until one of them changes. */
+  private codexThreads(): CodexThreads {
+    const parts = this.sources.codexDirs.map((d) => readCodexThreads(d));
+    const last = this.threads;
+    if (last && last.parts.length === parts.length && parts.every((p, i) => p === last.parts[i])) return last.value;
+    const value: CodexThreads = { names: new Map(parts.flatMap((p) => [...p.names])), projects: new Map(parts.flatMap((p) => [...p.projects])) };
+    this.threads = { parts, value };
+    return value;
   }
 
   /** Current title of a Kimi Code session (state.json changes on a rename without a log line). */
@@ -963,6 +995,11 @@ function walkRollouts(dir: string, out: Discovered[], depth: number): void {
 
 function searchText(s: SessionSummary, state: AccState): string {
   const parts = [s.title, s.firstPrompt, s.cwd, s.branch ?? '', s.models.join(' '), s.sessionId];
-  for (const t of state.turns) parts.push(t.prompt);
-  return parts.join('\n').toLowerCase().slice(0, 30_000);
+  let left = SEARCH_CHARS - parts.join('\n').length;
+  for (const t of state.turns) {
+    if (left <= 0) break;
+    parts.push(t.prompt);
+    left -= t.prompt.length + 1;
+  }
+  return parts.join('\n').slice(0, SEARCH_CHARS).toLowerCase().slice(0, SEARCH_CHARS);
 }

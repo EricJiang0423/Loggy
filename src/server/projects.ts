@@ -137,20 +137,23 @@ export function groupProjects(
   if (mode === 'smart') {
     // Folders known to belong to a group: git roots on disk, and deleted folders whose sessions
     // recorded a repo. An existing non-repo folder (e.g. home) can hold sessions of any project.
-    const known: [string, Group][] = [];
+    const byDir = new Map<string, Group>();
     for (const [s, g] of pick) {
       if (unknown.has(s) || !s.cwd) continue;
       const p = placeOf(at(s));
-      if (p.isGit) known.push([p.root, g]);
-      else if (!exists(at(s))) known.push([at(s), g]);
+      const dir = p.isGit ? p.root : exists(at(s)) ? undefined : at(s);
+      if (dir !== undefined && !byDir.has(dir)) byDir.set(dir, g);
     }
-    known.sort((a, b) => b[0].length - a[0].length);
+    const known = [...byDir].sort((a, b) => b[0].length - a[0].length);
+    const hits = new Map<string, Group | undefined>();
     for (const s of unknown) {
       const repo = exists(at(s)) ? undefined : repoByCwd.get(at(s));
       if (repo) pick.set(s, repoGroup(repo));
       else {
-        const hit = known.find(([dir]) => isUnder(at(s), dir));
-        if (hit) pick.set(s, hit[1]);
+        const dir = at(s);
+        if (!hits.has(dir)) hits.set(dir, known.find(([d]) => isUnder(dir, d))?.[1]);
+        const hit = hits.get(dir);
+        if (hit) pick.set(s, hit);
       }
     }
     // Subagents that still have no git or repo context follow their parent.

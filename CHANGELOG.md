@@ -4,10 +4,16 @@
 
 ### Changed
 
+- **The index is a SQLite file, written one session at a time.** Before, any change rewrote the whole JSON index (57 MB with 11,000 sessions, on every save). Changed sessions are now saved together every 10 seconds into `cache/index-v3.sqlite`. An existing `index-v2.json` is imported on the first start, without parsing the logs again, and then removed. Going back to an older version parses the logs again.
+- **The session list is computed once per change**, not for every request, page and detail; status still follows the clock and running processes. Placing sessions into projects no longer slows down with the square of the history.
+- **Less memory.** Parser state and search text stay on disk; idle worker threads are stopped after 30 seconds; log chunks and `.jsonl.zst` files are read into large reused buffers, so memory goes back to the system after a scan.
+- The page loads a smaller list (`/api/sessions?list=1` leaves out fields only the detail view shows), compressed with Brotli over HTTPS. `/api/sessions` itself is unchanged.
+- Requires Node.js 22.13+ (built-in SQLite without a flag).
 - **Remote logs no longer pile up on disk.** Once a pulled log is indexed and hasn't changed for 6 hours, its text is dropped: it stays as an empty sparse file of the same size and mtime, so rsync and the index both see it as unchanged and the list, search and stats keep working. Opening the session pulls the text back over SSH (kept for 30 minutes after that). Pulls are compressed (`rsync -z`).
 
 ### Fixed
 
+- A page left open while Loggy restarts gets the full list again; it could miss changes until reloaded.
 - Sessions archived or deleted on an SSH host are removed from `~/.loggy/remote` too (rsync `--delete`); before, every archived Codex thread was kept twice.
 - `--kimi-dir` no longer swallows the option after it.
 

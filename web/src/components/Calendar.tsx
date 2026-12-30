@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { SessionSummary } from '../../../src/shared/types';
+import type { ListSummary } from '../../../src/shared/types';
 import { OTHER_KEY, agentColor, colorFor, dimValue, legendEntries, outcomeColor, series, slotMap, type ColorDim } from '../colors';
 import { addDays, dateTime, day, duration, money, shortDay, startOfWeek, time } from '../format';
 import { useI18n, type Key } from '../i18n';
@@ -12,7 +12,7 @@ const MERGE_GAP = 3; // buckets
 const DAY = 86400_000;
 
 interface Piece {
-  s: SessionSummary;
+  s: ListSummary;
   day: number;
   y0: number; // ms from day start
   y1: number;
@@ -28,10 +28,10 @@ interface Hit {
   y: number;
   w: number;
   h: number;
-  s: SessionSummary;
+  s: ListSummary;
 }
 
-function layoutWeek(sessions: SessionSummary[], weekStart: number): Piece[] {
+function layoutWeek(sessions: ListSummary[], weekStart: number): Piece[] {
   const weekEnd = addDays(weekStart, 7);
   const dayStarts = Array.from({ length: 8 }, (_, i) => addDays(weekStart, i));
   const pieces: Piece[] = [];
@@ -134,8 +134,8 @@ export function Calendar({
   colorBy,
   setColorBy,
 }: {
-  sessions: SessionSummary[];
-  all: SessionSummary[];
+  sessions: ListSummary[];
+  all: ListSummary[];
   selected?: string;
   onSelect: (id: string) => void;
   colorBy: ColorDim;
@@ -159,7 +159,7 @@ export function Calendar({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hits = useRef<Hit[]>([]);
   const [width, setWidth] = useState(600);
-  const [hover, setHover] = useState<{ s: SessionSummary; x: number; y: number } | null>(null);
+  const [hover, setHover] = useState<{ s: ListSummary; x: number; y: number } | null>(null);
   const scrolledFor = useRef<number>(-1);
   const hoverId = hover?.s.id;
 
@@ -349,7 +349,7 @@ export function Calendar({
     return v;
   };
   const legendColor = (v: string) => {
-    if (colorBy === 'outcome') return outcomeColor(v as SessionSummary['outcome']);
+    if (colorBy === 'outcome') return outcomeColor(v as ListSummary['outcome']);
     if (colorBy === 'agent') return agentColor(v);
     const i = slots.get(v);
     return series(i === undefined ? -1 : i);

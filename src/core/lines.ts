@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 
 const CHUNK = 8 * 1024 * 1024;
+let shared: Buffer | undefined;
 
 export interface LineScan {
   /** Byte offset just after the last line that was consumed. */
@@ -29,29 +30,32 @@ export function scanLines(
   try {
     const size = fs.fstatSync(fd).size;
     let pos = startOffset;
-    let carry: Buffer | null = null;
     let consumed = startOffset;
+    // One buffer per thread, reused: a new one per chunk fragments malloc, which then keeps GBs.
+    let buf = (shared ??= Buffer.allocUnsafeSlow(CHUNK));
+    let held = 0; // bytes of an unfinished line at the start of buf
     while (pos < size) {
-      const len = Math.min(CHUNK, size - pos);
-      const chunk = Buffer.allocUnsafe(len);
-      const read = fs.readSync(fd, chunk, 0, len, pos);
+      if (held === buf.length) buf = Buffer.concat([buf], buf.length * 2);
+      const read = fs.readSync(fd, buf, held, Math.min(buf.length - held, size - pos), pos);
       if (read <= 0) break;
       pos += read;
-      const buf: Buffer = carry ? Buffer.concat([carry, chunk.subarray(0, read)]) : chunk.subarray(0, read);
-      const lastNl = buf.lastIndexOf(10);
-      if (lastNl === -1) {
-        carry = buf;
+      const end = held + read;
+      const lineEnd = buf.subarray(held, end).lastIndexOf(10) + 1;
+      if (!lineEnd) {
+        held = end;
         continue;
       }
-      scanBuffer(buf.subarray(0, lastNl + 1), 0, onLine, false);
-      consumed += lastNl + 1;
-      carry = lastNl + 1 < buf.length ? Buffer.from(buf.subarray(lastNl + 1)) : null;
+      const done = held + lineEnd;
+      scanBuffer(buf.subarray(0, done), 0, onLine, false);
+      consumed += done;
+      buf.copyWithin(0, done, end);
+      held = end - done;
     }
-    if (carry && carry.length) {
-      const text = carry.toString('utf8').trim();
+    if (held) {
+      const text = buf.toString('utf8', 0, held).trim();
       if (text && isCompleteJson(text)) {
-        onLine(carry, 0, carry.length);
-        consumed += carry.length;
+        onLine(buf, 0, held);
+        consumed += held;
       }
     }
     return { endOffset: consumed, size };
@@ -91,11 +95,12 @@ function isCompleteJson(text: string): boolean {
 }
 
 export function decompressZstd(data: Buffer): Buffer {
-  const z = zlib as unknown as { zstdDecompressSync?: (b: Buffer) => Buffer };
+  const z = zlib as unknown as { zstdDecompressSync?: (b: Buffer, o: { chunkSize: number }) => Buffer };
   if (typeof z.zstdDecompressSync !== 'function') {
     throw new Error('This Node.js version cannot read .zst files (needs Node 22.15+).');
   }
-  return z.zstdDecompressSync(data);
+  // The default 16 KB output chunks leave malloc's arenas fragmented: GBs that never go back to the system.
+  return z.zstdDecompressSync(data, { chunkSize: Math.min(Math.max(data.length * 8, 64 * 1024), 64 * 1024 * 1024) });
 }
 
 /** Position of `needle` inside [start, end) (bounded search), or -1. */

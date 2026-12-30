@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { SessionSummary } from '../../../src/shared/types';
+import type { ListSummary } from '../../../src/shared/types';
 import { api } from '../api';
 import { agentColor } from '../colors';
 import { useI18n, type Key } from '../i18n';
@@ -8,7 +8,7 @@ import { refreshSessions } from '../store';
 export const LABELS = ['discuss', 'doing', 'later', 'done'] as const;
 
 /** Star toggle; saves right away. */
-export function Star({ s }: { s: Pick<SessionSummary, 'id' | 'mark'> }) {
+export function Star({ s }: { s: Pick<ListSummary, 'id' | 'mark'> }) {
   const { t } = useI18n();
   const on = !!s.mark?.star;
   return (
@@ -68,7 +68,7 @@ export function AgentBadge({ agent }: { agent: string }) {
 }
 
 /** Live status when the session is active, otherwise the outcome. */
-export function StatusBadge({ s }: { s: Pick<SessionSummary, 'status' | 'outcome'> }) {
+export function StatusBadge({ s }: { s: Pick<ListSummary, 'status' | 'outcome'> }) {
   const { t } = useI18n();
   const live = s.status === 'running' || s.status === 'stalled' || s.status === 'needs_input';
   const key = live ? s.status : s.outcome;

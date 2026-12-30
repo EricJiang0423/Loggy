@@ -136,6 +136,9 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
+  // Node still marks its built-in SQLite as experimental and says so on every start.
+  const warn = process.emitWarning.bind(process) as (...a: unknown[]) => void;
+  process.emitWarning = ((w: string | Error, ...rest: unknown[]) => String(w).includes('SQLite') || warn(w, ...rest)) as typeof process.emitWarning;
   const { start } = await import('./app.js');
   await start(cfg);
 }

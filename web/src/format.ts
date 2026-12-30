@@ -1,4 +1,4 @@
-import type { SessionSummary } from '../../src/shared/types';
+import type { ListSummary } from '../../src/shared/types';
 import type { Lang } from './i18n';
 
 const nf = new Map<string, Intl.NumberFormat>();
@@ -145,6 +145,6 @@ export function shortPath(p: string): string {
 }
 
 /** The AI title replaces a title that is only the first prompt. */
-export function displayTitle(s: SessionSummary): string {
+export function displayTitle(s: ListSummary): string {
   return (s.titleSource === 'prompt' || s.titleSource === 'none') && s.ai ? s.ai.title : s.title || s.sessionId;
 }

@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import { liveStatus } from '../../src/shared/status';
-import type { IndexProgress, SessionSummary, ServerState } from '../../src/shared/types';
+import type { IndexProgress, ListSummary, ServerState } from '../../src/shared/types';
 import { api } from './api';
 
 export interface StoreState {
-  sessions: Map<string, SessionSummary>;
-  list: SessionSummary[];
+  sessions: Map<string, ListSummary>;
+  list: ListSummary[];
   gen: number;
   server?: ServerState;
   progress?: IndexProgress;
@@ -36,7 +36,7 @@ export function getState(): StoreState {
   return state;
 }
 
-function withStatus(list: SessionSummary[], now: number): SessionSummary[] {
+function withStatus(list: ListSummary[], now: number): ListSummary[] {
   return list.map((s) => ({ ...s, status: liveStatus(s, now) }));
 }
 
@@ -51,7 +51,7 @@ export async function refreshSessions(): Promise<void> {
   fetching = true;
   try {
     const d = await api.sessions(state.gen);
-    const map = d.full ? new Map<string, SessionSummary>() : new Map(state.sessions);
+    const map = d.full ? new Map<string, ListSummary>() : new Map(state.sessions);
     for (const id of d.removed) map.delete(id);
     for (const s of d.sessions) map.set(s.id, s);
     const now = Date.now();

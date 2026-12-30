@@ -62,7 +62,7 @@ jobs:
 
           ## Install
 
-          Requires Node.js 22.12+.
+          Requires Node.js 22.13+.
 
           \`\`\`sh
           npx --yes https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/loggy-${VERSION}.tgz
