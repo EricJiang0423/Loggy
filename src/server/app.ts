@@ -38,7 +38,7 @@ export async function start(cfg: Config, opts: { quiet?: boolean; workerUrl?: UR
   const workerUrl = opts.workerUrl === null ? undefined : (opts.workerUrl ?? new URL('./worker.mjs', import.meta.url));
   const pool = new Pool(workerUrl);
   const prices = loadPrices(cfg.dataDir);
-  if (prices) await pool.broadcast({ kind: 'prices', table: prices });
+  if (prices) pool.configure({ kind: 'prices', table: prices });
   const indexer = new Indexer({ claudeDirs: cfg.claudeDirs, codexDirs: cfg.codexDirs, kimiDirs: cfg.kimiDirs ?? [], piDirs: cfg.piDirs }, pool, cfg.dataDir);
   const saved = readSettings(cfg.dataDir);
   indexer.groupBy = saved.groupBy ?? 'smart';

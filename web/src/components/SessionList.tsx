@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SessionSummary } from '../../../src/shared/types';
+import type { ListSummary } from '../../../src/shared/types';
 import { compact, dateTime, displayTitle, duration, money } from '../format';
 import { useI18n, type Key } from '../i18n';
 import { shouldSplitNow } from '../split';
@@ -9,7 +9,7 @@ const ROW = 70;
 const OVERSCAN = 8;
 
 /** Virtualized list: only the rows in view are rendered. */
-export function SessionList({ sessions, selected, onSelect }: { sessions: SessionSummary[]; selected?: string; onSelect: (id: string) => void }) {
+export function SessionList({ sessions, selected, onSelect }: { sessions: ListSummary[]; selected?: string; onSelect: (id: string) => void }) {
   const { t, lang } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(0);

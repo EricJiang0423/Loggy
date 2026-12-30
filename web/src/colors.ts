@@ -1,7 +1,7 @@
 // Categorical palette (fixed order, validated for CVD separation) and status colors.
 // Colors are assigned to entities by a stable order, never by their rank in a filtered view.
 
-import type { LiveStatus, Outcome, SessionSummary } from '../../src/shared/types';
+import type { LiveStatus, Outcome, ListSummary } from '../../src/shared/types';
 
 export const SERIES_LIGHT = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
 export const SERIES_DARK = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
@@ -47,7 +47,7 @@ export function outcomeColor(o: Outcome | LiveStatus): string {
 
 export type ColorDim = 'outcome' | 'agent' | 'project' | 'category' | 'model';
 
-export function dimValue(s: SessionSummary, dim: ColorDim): string {
+export function dimValue(s: ListSummary, dim: ColorDim): string {
   switch (dim) {
     case 'outcome':
       return s.status === 'running' || s.status === 'stalled' || s.status === 'needs_input' ? s.status : s.outcome;
@@ -66,7 +66,7 @@ export function dimValue(s: SessionSummary, dim: ColorDim): string {
  * Stable color slots for a dimension: the 7 values with the most sessions overall get
  * slots 0..6 (ordered by name so they never reshuffle when counts shift), the rest are "Other".
  */
-export function slotMap(all: SessionSummary[], dim: ColorDim, order?: string[]): Map<string, number> {
+export function slotMap(all: ListSummary[], dim: ColorDim, order?: string[]): Map<string, number> {
   // Categories come in a fixed order from the server, so each keeps its color.
   if (order?.length) return new Map(order.slice(0, 8).map((k, i) => [k, i]));
   const counts = new Map<string, number>();
@@ -85,7 +85,7 @@ export function slotMap(all: SessionSummary[], dim: ColorDim, order?: string[]):
 export const OTHER_KEY = '\u0000other';
 
 /** Legend rows: values without a color slot share one "Other" row (last), the rest by count. */
-export function legendEntries(sessions: SessionSummary[], dim: ColorDim, slots: Map<string, number>): [string, number][] {
+export function legendEntries(sessions: ListSummary[], dim: ColorDim, slots: Map<string, number>): [string, number][] {
   const fold = dim !== 'outcome' && dim !== 'agent';
   const counts = new Map<string, number>();
   for (const s of sessions) {
@@ -96,7 +96,7 @@ export function legendEntries(sessions: SessionSummary[], dim: ColorDim, slots: 
   return [...counts.entries()].sort((a, b) => (a[0] === OTHER_KEY ? 1 : b[0] === OTHER_KEY ? -1 : b[1] - a[1]));
 }
 
-export function colorFor(s: SessionSummary, dim: ColorDim, slots: Map<string, number>): string {
+export function colorFor(s: ListSummary, dim: ColorDim, slots: Map<string, number>): string {
   if (dim === 'outcome') return outcomeColor(dimValue(s, dim) as Outcome);
   if (dim === 'agent') return agentColor(s.agent);
   const v = dimValue(s, dim);

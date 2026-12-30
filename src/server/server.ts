@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { completionOf } from '../core/acc.js';
-import { AGENTS, type Agent, type SessionDetail, type ServerState } from '../shared/types.js';
+import { AGENTS, DETAIL_ONLY, type Agent, type ListSummary, type SessionDetail, type SessionSummary, type ServerState } from '../shared/types.js';
 import { aiErrorMessage, readAiSummary, resolveAi, summarizeWithAi, testAi, type AiSettings } from './ai.js';
 import { AutoSummarizer } from './autosum.js';
 import type { AiSummary, SessionMark } from '../shared/types.js';
@@ -153,10 +153,10 @@ export function createServer(cfg: Config, indexer: Indexer, pool: Pool, webDir: 
     const detail = hit && hit.key === key ? hit.detail : await pool.run<Omit<SessionDetail, 'ai'>>({ kind: 'detail', files: pages.map((p) => p.file), agent: e.agent }, true);
     if (detail !== hit?.detail) {
       detailCache.set(id, { key, detail });
-      if (detailCache.size > 30) detailCache.delete(detailCache.keys().next().value!);
+      if (detailCache.size > 8) detailCache.delete(detailCache.keys().next().value!);
     }
     // Status, project and roll-ups change without the file changing, so the summary is always fresh.
-    detail.summary = indexer.summaries().find((s) => s.id === id) ?? detail.summary;
+    detail.summary = indexer.summary(id) ?? detail.summary;
     return detail;
   }
 
@@ -187,8 +187,10 @@ export function createServer(cfg: Config, indexer: Indexer, pool: Pool, webDir: 
     switch (p) {
       case '/api/state':
         return sendJson(req, res, state());
-      case '/api/sessions':
-        return sendJson(req, res, indexer.delta(Number(url.searchParams.get('since') ?? 0)));
+      case '/api/sessions': {
+        const d = indexer.delta(Number(url.searchParams.get('since') ?? 0));
+        return sendJson(req, res, url.searchParams.get('list') === '1' ? { ...d, sessions: d.sessions.map(forList) } : d);
+      }
       case '/api/session': {
         const id = url.searchParams.get('id') ?? '';
         const d = await detailOf(id);
@@ -218,8 +220,8 @@ export function createServer(cfg: Config, indexer: Indexer, pool: Pool, webDir: 
       case '/api/handoff': {
         if (req.method !== 'POST') return sendJson(req, res, { error: 'POST required' }, 405);
         const body = await readJson(req);
-        const from = indexer.summaries().find((s) => s.id === body?.id && !s.isSubagent);
-        if (!from) return sendJson(req, res, { error: 'unknown session' }, 400);
+        const from = indexer.summary(String(body?.id));
+        if (!from || from.isSubagent) return sendJson(req, res, { error: 'unknown session' }, 400);
         if (body!.to !== 'claude' && body!.to !== 'codex') return sendJson(req, res, { error: 'unknown agent' }, 400);
         if (!TARGETS.includes(body!.target as Target)) return sendJson(req, res, { error: 'unknown target' }, 400);
         try {
@@ -395,18 +397,25 @@ function isAllowedHost(host: string, allowed: Set<string>, bindHost: string): bo
   return bindHost !== '127.0.0.1' && bindHost !== 'localhost' && bindHost !== '::1';
 }
 
+function forList(s: SessionSummary): ListSummary {
+  const out: Partial<SessionSummary> = { ...s };
+  for (const k of DETAIL_ONLY) out[k] = undefined;
+  return out as ListSummary;
+}
+
+/** Compresses off the main thread: the full list is tens of MB on a big history. */
 function sendJson(req: http.IncomingMessage, res: http.ServerResponse, body: unknown, status = 200): void {
   const json = Buffer.from(JSON.stringify(body));
-  const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
-  const gz = json.length > 2048 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''));
-  if (gz) {
-    headers['Content-Encoding'] = 'gzip';
-    res.writeHead(status, headers);
-    res.end(zlib.gzipSync(json, { level: 4 }));
-  } else {
-    res.writeHead(status, headers);
-    res.end(json);
-  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
+  const accept = String(req.headers['accept-encoding'] ?? '');
+  const encoding = json.length <= 2048 ? undefined : /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : undefined;
+  const send = (err: Error | null, out: Buffer) => {
+    if (!err && encoding) headers['Content-Encoding'] = encoding;
+    res.writeHead(status, headers).end(err ? json : out);
+  };
+  if (encoding === 'br') zlib.brotliCompress(json, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 3 } }, send);
+  else if (encoding) zlib.gzip(json, { level: 4 }, send);
+  else send(null, json);
 }
 
 const staticCache = new Map<string, { body: Buffer; gz?: Buffer; type: string }>();

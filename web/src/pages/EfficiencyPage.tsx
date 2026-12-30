@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { AGENTS, type SessionSummary } from '../../../src/shared/types';
+import { AGENTS, type ListSummary } from '../../../src/shared/types';
 import { agentColor, series as seriesColor } from '../colors';
 import { BarChart, DataTable, Heatmap, Legend, type Series } from '../components/Charts';
 import { agentKey, HarnessFilter, KNOBS, knobKey, Seg, StatusBadge, usePersisted, useThemeVersion } from '../components/common';
@@ -27,7 +27,7 @@ interface Agg {
   toolErrors: number;
 }
 
-function aggregate(sessions: SessionSummary[], from: number, to: number): Agg {
+function aggregate(sessions: ListSummary[], from: number, to: number): Agg {
   const a: Agg = { cost: 0, active: 0, wait: 0, sessions: 0, commits: 0, lines: 0, cacheRead: 0, cacheBase: 0, peak: 0, turns: 0, interrupts: 0, tools: 0, toolErrors: 0 };
   const perBucket = new Map<number, number>();
   for (const s of sessions) {
@@ -165,7 +165,7 @@ export function EfficiencyPage({ onOpen }: { onOpen: (id: string) => void }) {
 
   const byProject = useMemo(() => {
     const m = new Map<string, { name: string; path: string; g: Agg }>();
-    const groups = new Map<string, SessionSummary[]>();
+    const groups = new Map<string, ListSummary[]>();
     for (const s of scoped) {
       if (s.start < from || s.start >= to) continue;
       const arr = groups.get(s.projectPath) ?? [];
@@ -180,7 +180,7 @@ export function EfficiencyPage({ onOpen }: { onOpen: (id: string) => void }) {
     const inRange = scoped.filter((s) => s.start >= from && s.start < to && !s.isSubagent);
     const costs = inRange.map((s) => s.totalCostUSD ?? s.costUSD).sort((a, b) => a - b);
     const p90 = costs.length ? costs[Math.floor(costs.length * 0.9)] : Infinity;
-    const out: { s: SessionSummary; reason: string }[] = [];
+    const out: { s: ListSummary; reason: string }[] = [];
     for (const s of inRange) {
       const cost = s.totalCostUSD ?? s.costUSD;
       if (cost >= Math.max(1, p90) && s.commits === 0 && s.filesChanged === 0) out.push({ s, reason: t('anom.costNoOutput', { cost: money(cost, lang) }) });

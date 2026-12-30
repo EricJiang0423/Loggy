@@ -1,4 +1,4 @@
-import type { InstructionsInfo, MarkLabel, SessionDetail, SessionMark, SessionSummary, ServerState } from '../../src/shared/types';
+import type { InstructionsInfo, ListSummary, MarkLabel, SessionDetail, SessionMark, ServerState } from '../../src/shared/types';
 
 async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal });
@@ -64,7 +64,7 @@ export const api = {
   gitShow: (project: string, sha: string) => get<GitShow>(`api/git/show?project=${enc(project)}&sha=${enc(sha)}`),
   gitLines: (project: string) => get<{ days: string[]; series: Record<string, number[]> }>(`api/git/lines?project=${enc(project)}`),
   state: () => get<ServerState>('api/state'),
-  sessions: (since: number) => get<{ gen: number; full: boolean; sessions: SessionSummary[]; removed: string[] }>(`api/sessions?since=${since}`),
+  sessions: (since: number) => get<{ gen: number; full: boolean; sessions: ListSummary[]; removed: string[] }>(`api/sessions?list=1&since=${since}`),
   session: (id: string, signal?: AbortSignal) => get<SessionDetail>(`api/session?id=${encodeURIComponent(id)}`, signal),
   handoff: (body: { id: string; to: 'claude' | 'codex'; target: 'cmux' | 'terminal' | 'app' | 'copy'; text: string; lang: string }) =>
     postJson<{ file: string; cwd: string; command: string; note?: 'cmuxBlocked' }>('api/handoff', body),

@@ -61,7 +61,7 @@ Project grouping in Settings:
 
 ## Install and run
 
-Requires **Node.js 22.12+** (22.15+ to read compressed `.jsonl.zst` Codex logs).
+Requires **Node.js 22.13+** (22.15+ to read compressed `.jsonl.zst` Codex logs).
 
 ```sh
 # run once without installing
